@@ -13,13 +13,26 @@ from src.common.params import load_params, publisher_column
 
 def compute_stats(clean_root: Path, day: int, key_types: list[str], publisher_col: str) -> pl.DataFrame:
     """The stats used for scoring `day`: one row per (key_type, key), counted over every clean day before `day`."""
-    # Columns and types are STATS_SCHEMA of src/common/io.py. Key types: global (key "all"), publisher (the value
-    # of the column publisher_col), device_model, hour_of_day (keys "0" to "23"), and any extras you add to
-    # params.yaml. Clean days are in clean_root/day=YYYYMMDD/part.parquet. Several full days do not fit in memory as
-    # pandas frames, so read only the columns you need, or use polars or duckdb, e.g.
-    # pl.scan_parquet(clean_root / "*" / "part.parquet", hive_partitioning=False) filtered on its `day` column
-    # (hive_partitioning=False, or polars adds a second `day` column from the folder names).
-    raise NotImplementedError("TODO(student): src/stats/build.py compute_stats")
+    key_columns = {"publisher": publisher_col, "device_model": "device_model", "hour_of_day": "hour_of_day"}
+    history = pl.scan_parquet(clean_root / "*" / "part.parquet", hive_partitioning=False).filter(pl.col("day") < day)
+    tables = []
+    for key_type in key_types:
+        if key_type == "global":
+            key = pl.lit("all")
+        else:
+            key = pl.col(key_columns.get(key_type, key_type)).cast(pl.String)
+        tables.append(
+            history.group_by(key.alias("key"))
+            .agg(imps=pl.len().cast(pl.Int64), clicks=pl.col("click").sum().cast(pl.Int64))
+            .select(
+                pl.lit(day, dtype=pl.Int32).alias("day"),
+                pl.lit(key_type, dtype=pl.String).alias("key_type"),
+                "key",
+                "imps",
+                "clicks",
+            )
+        )
+    return pl.concat(tables).collect()
 
 
 def days_before(first: int, end: int) -> list[int]:
