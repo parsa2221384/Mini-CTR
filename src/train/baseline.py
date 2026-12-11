@@ -7,8 +7,10 @@ import mlflow
 import numpy as np
 import pandas as pd
 
-from src.common.params import load_params
-from src.evaluate.nce import evaluate
+from src.common.io import read_stats_day
+from src.common.params import load_params, publisher_column
+from src.evaluate.nce import evaluate, load_scored_day, score
+from src.features.build import build_features
 from src.train.model import MODELS_ROOT, save_model, write_train_info
 
 MODEL_DIR = MODELS_ROOT / "baseline"
@@ -24,16 +26,30 @@ class BaselineModel(mlflow.pyfunc.PythonModel):
 
     def predict(self, context, model_input: pd.DataFrame, params=None) -> np.ndarray:
         """model_input is the output of build_features; returns one click probability per row."""
-        # build_features must therefore also return what this needs, such as the impression counts compared with k.
-        raise NotImplementedError("TODO(student): src/train/baseline.py BaselineModel.predict")
+        use_publisher = model_input["imps_publisher"].to_numpy() >= self.k
+        use_device_model = model_input["imps_device_model"].to_numpy() >= self.k
+        return np.where(
+            use_publisher,
+            model_input["ctr_publisher"].to_numpy(),
+            np.where(use_device_model, model_input["ctr_device_model"].to_numpy(), model_input["ctr_global"].to_numpy()),
+        ).astype(np.float64)
 
 
 def tune(params: dict) -> tuple[BaselineModel, dict]:
     """The model and feature parameters (see build_features) with the lowest NCE on params.baseline.tune_day."""
-    # Read the day with load_scored_day(tune_day) of src/evaluate/nce.py, build the features once per alpha, then
-    # score() each k.
-    # Never read eval_day here: it is the day the baseline is reported on.
-    raise NotImplementedError("TODO(student): src/train/baseline.py tune")
+    config = params["baseline"]
+    raw, y = load_scored_day(config["tune_day"])
+    stats = read_stats_day(config["tune_day"])
+    best_nce, best_model, best_feature_params = None, None, None
+    for alpha in config["alpha_grid"]:
+        feature_params = {"publisher_col": publisher_column(params), "alpha": alpha}
+        features = build_features(raw=raw, stats=stats, params=feature_params)
+        for k in config["k_grid"]:
+            model = BaselineModel(k=k)
+            nce_value = score(python_model=model, features=features, y=y)
+            if best_nce is None or nce_value < best_nce:
+                best_nce, best_model, best_feature_params = nce_value, model, feature_params
+    return best_model, best_feature_params
 
 
 def main() -> None:
