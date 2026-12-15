@@ -1,9 +1,12 @@
 """Runs after `dvc repro`, outside DVC: registers every model of params.registry and moves the champion alias."""
 
 import json
+import subprocess
 import sys
+from pathlib import Path
 
 import mlflow
+import yaml
 
 from src.common.params import PLACEHOLDER_STUDENT_ID, load_params, model_name
 from src.train.model import MODELS_ROOT, TRAIN_INFO_FILE
@@ -12,16 +15,27 @@ EXPERIMENT = "mini-ctr"
 CHAMPION_ALIAS = "champion"
 
 
+def run_git(*args: str) -> str:
+    """The output of a git command in the current folder."""
+    return subprocess.run(["git", *args], capture_output=True, text=True, check=True).stdout.strip()
+
+
 def read_git_commit() -> str:
     """HEAD's sha, with a "-dirty" suffix when files other than dvc.lock and metrics/ have uncommitted changes."""
-    # Untracked files that git does not ignore count as changes. dvc.lock and metrics/ do not, because `make train`
-    # itself rewrites them on a clean clone.
-    raise NotImplementedError("TODO(student): src/train/register.py read_git_commit")
+    commit = run_git("rev-parse", "HEAD")
+    changes = run_git(
+        "status", "--porcelain", "--untracked-files=all", "--", ".", ":(exclude)dvc.lock", ":(exclude)metrics"
+    )
+    return f"{commit}-dirty" if changes else commit
 
 
 def read_data_hash() -> str:
     """The md5 of the ingest stage's data/clean output in dvc.lock, with its .dir suffix: the training data's hash."""
-    raise NotImplementedError("TODO(student): src/train/register.py read_data_hash")
+    lock = yaml.safe_load(Path("dvc.lock").read_text())
+    for out in lock["stages"]["ingest"]["outs"]:
+        if out["path"] == "data/clean":
+            return out["md5"]
+    sys.exit("dvc.lock: the ingest stage has no data/clean output")
 
 
 def log_and_register(model_folder: str, registered_name: str, lineage: dict[str, str]) -> str:
