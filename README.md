@@ -1,7 +1,7 @@
 # Mini-CTR
 
-- Name: TODO
-- Student ID: TODO (also in `params.yaml`)
+- Name: <Parsa Pournemat>
+- Student ID: 402111067 (also in `params.yaml`)
 
 ## How to run
 
@@ -49,7 +49,36 @@ set another one, such as `export MLFLOW_PORT=5050`.
 
 ## Design
 
-TODO: at most one page, answering the three questions of the handout's Design section.
+**1. What is predicted, for whom, and how the prediction is used.** The service predicts the probability that one
+ad impression on a website (the `site` slice of Avazu) is clicked. The ad server asks for it every time an ad slot
+is about to be shown, and uses the number itself to rank and price the ads, for example by multiplying it by the
+bid. A prediction of 3% therefore has to mean about 3 clicks per 100 impressions: a probability that is too high or
+too low changes who wins the slot and what they pay. The baseline is a backoff CTR: the smoothed CTR of the
+publisher (`site_id`) if the stats hold at least `k` impressions for it, else the smoothed CTR of the
+`device_model` if it has at least `k`, else the global CTR. `k` and the smoothing pseudo-count `alpha` are chosen
+from the grids in `params.yaml` on day 3 only, and the result is reported on day 4.
+
+**2. Why NCE, and not AUC or accuracy.** The ad server uses the probability value, not only the order of the
+impressions. AUC depends only on the ranking, so multiplying every prediction by 10 leaves it unchanged while
+destroying the pricing. Accuracy needs a threshold, and since about four in five impressions are not clicked, a
+model that always says "no click" scores high without knowing anything. NCE is the log loss of the predictions
+divided by the log loss of always predicting the evaluation day's average CTR. Log loss is a proper scoring rule, so
+it is minimised by calibrated probabilities and penalises over- and under-confidence. Dividing by the constant
+prediction makes the value easy to read (1 means no better than the average CTR, lower is better). The number in
+`metrics/p1.json` is computed with `ta_kit.nce` on every row of day 4.
+
+**3. What the stats table holds, and why it cannot leak.** `stats/day=D/part.parquet` has one row per
+`(key_type, key)` with the columns `day`, `key_type`, `key`, `imps` and `clicks`. The key types are `global` (key
+`all`), `publisher` (the `site_id` value), `device_model` and `hour_of_day` (`"0"` to `"23"`; the baseline does not
+read it). The file for day D is the table used for scoring day D, and its counts come only from days strictly before
+D: day 2 from day 1, day 3 from days 1 and 2, day 4 from days 1 to 3. `compute_stats` filters the clean data with
+`day < D` before it groups anything, so the clicks of day D never enter its own table. Smoothing is applied when
+the features are built, from these counts and the global CTR of the same table, so it uses no extra data. The
+tests check the cumulative counts, and that a publisher first seen on day D is missing from the table of day D and
+present on D+1. Tuning reads only day 3 with the table of day 3, and day 4 is only scored, never tuned on. The same
+`build_features` runs for training, evaluation and (in Phase 2) serving, and the table is built from yesterday's
+logs, which the service also has, so the offline NCE is what the service can reach. No feature uses events from the
+same day.
 
 ---
 
