@@ -1,6 +1,6 @@
 
 - Name: Parsa Pournemat
-- Student ID: 402111067 (also in `params.yaml`)
+- Student ID: 402111067
 # Mini-CTR
 
 Mini-CTR is a containerized Click-Through Rate (CTR) prediction pipeline built around the Avazu advertising dataset. It processes advertising impression logs, generates historical CTR-based features, trains a baseline prediction model, evaluates its performance, and registers the resulting model using MLflow.
