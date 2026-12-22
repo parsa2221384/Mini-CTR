@@ -2,185 +2,158 @@
 
 - Name: Parsa Pournemat
 - Student ID: 402111067 (also in `params.yaml`)
+# Mini-CTR
 
-## How to run
+Mini-CTR is a containerized Click-Through Rate (CTR) prediction pipeline built around the Avazu advertising dataset. It processes advertising impression logs, generates historical CTR-based features, trains a baseline prediction model, evaluates its performance, and registers the resulting model using MLflow.
 
-Everything runs in Docker. The host needs Docker with Compose v2, GNU make and git (Linux, macOS, or Windows
-through WSL2, with the repository inside the WSL file system). Nothing else is installed on the host. On a full
-day, the pipeline container needs about 4 GB of memory and MLflow about 0.5 GB, so give Docker at least 6 GB (Docker
-Desktop: Settings > Resources; WSL2: `memory=` in `%UserProfile%\.wslconfig`).
+## Overview
+
+The project predicts the probability that an advertising impression will result in a click.
+
+The prediction can be used by an advertising system to rank and price advertisements. Therefore, producing meaningful and calibrated probabilities is important, rather than simply maximizing classification accuracy.
+
+## Tech Stack
+
+- **Python** – Data processing and model development
+- **Docker & Docker Compose** – Containerized execution
+- **DVC** – Data and pipeline versioning
+- **MLflow** – Experiment tracking and model registry
+- **Parquet** – Intermediate data storage
+- **GNU Make** – Pipeline command interface
+
+## Requirements
+
+The host machine requires:
+
+- Docker
+- Docker Compose v2
+- GNU Make
+- Git
+
+No additional Python installation is required on the host.
+
+Allocate at least 6 GB of memory to Docker.
+
+## Getting Started
+
+### 1. Download the dataset
 
 ```bash
-make download    # the site slice of drop 1 into drops/, one YYYYMMDD.csv.gz per day
-make train
-```
-
-`make download` writes the slice set in `params.yaml` (`site` in Phase 1). It downloads Avazu once
-(1.3 GB, about 7 minutes at 3 MB/s, resumed if interrupted) into `.cache/`, then writes the days, which takes a
-few more minutes. If Hugging Face is blocked, download from its mirror:
-
-```bash
-export AVAZU_URL=https://hf-mirror.com/datasets/reczoo/Avazu_x4/resolve/a436154d73738b1ea35acf3d1cc56f72997266d9/Avazu_x4.zip
 make download
 ```
 
-To keep the drops elsewhere, set `RAW_DIR` for both commands. When Phase 2 opens, `make download DROP=2` adds days
-5-7 to the same folder. Delete `.cache/` once you have both drops.
+This downloads the configured Avazu dataset slice and prepares daily compressed CSV files.
 
-| Target | What it does |
+The download configuration is defined in `params.yaml`.
+
+### 2. Run the pipeline
+
+```bash
+make train
+```
+
+This command executes the complete pipeline:
+
+1. Data ingestion and validation.
+2. Feature and historical statistics generation.
+3. Model training and evaluation.
+4. MLflow model registration.
+
+### 3. Run tests
+
+```bash
+make test
+```
+
+The test suite uses synthetic data and does not require downloading the real dataset.
+
+## Available Commands
+
+| Command | Description |
 |---|---|
-| `make download` | writes the slice of drop `DROP` (1 by default) to `RAW_DIR` (`drops/` by default) |
-| `make data` | ingests and validates every day in `RAW_DIR` (`dvc repro ingest`, `RAW_DIR` mounted at `data/raw`) |
-| `make train` | `make data`, starts MLflow, `dvc repro`, then `src/train/register.py`, which moves `champion` |
-| `make test` | the public tests, on synthetic data (no `RAW_DIR` needed) |
-| `make synth` | writes a small synthetic drop of the slice to `synth-raw/` (see below the table) |
-| `make shell` | a shell in the pipeline container; `RAW_DIR` is not mounted there, so run stages with `make` |
-| `make lock` | re-pins `requirements.txt` after you add a package to `requirements.in` |
-| `make push` | `dvc push` to a local remote, `../mini-ctr-dvc-remote` by default (`DVC_REMOTE=...`) |
-| `make mlflow` | starts MLflow alone, for the UI |
-| `make down` | stops MLflow |
-| `make serve`, `make bench` | added in Phase 2 |
+| `make download` | Downloads the configured dataset slice. |
+| `make data` | Ingests and validates raw data. |
+| `make train` | Executes the training pipeline and registers the model. |
+| `make test` | Runs the test suite. |
+| `make synth` | Generates a synthetic dataset. |
+| `make mlflow` | Starts the MLflow tracking server. |
+| `make down` | Stops the MLflow service. |
+| `make shell` | Opens a shell inside the pipeline container. |
+| `make lock` | Regenerates pinned dependencies. |
+| `make push` | Pushes DVC-tracked data to the configured remote. |
 
-`RAW_DIR=synth-raw make train` tries the whole pipeline without the real data, but it rewrites `dvc.lock`,
-`metrics/p1.json` and the `champion` alias: run `make train` on your real drops again before you commit.
+## Pipeline Architecture
 
-The MLflow UI is at <http://localhost:5000> while MLflow runs. If port 5000 is taken (macOS uses it for AirPlay),
-set another one, such as `export MLFLOW_PORT=5050`.
+The pipeline consists of the following stages:
 
-## Design
+1. **Ingestion:** Reads daily impression logs, validates the schema, and generates time-related columns.
+2. **Statistics:** Computes historical impression and click counts for different aggregation levels.
+3. **Feature Engineering:** Constructs CTR-related features using historical statistics and smoothing.
+4. **Training:** Trains a baseline CTR prediction model.
+5. **Evaluation:** Measures prediction quality using Normalized Cross-Entropy (NCE).
+6. **Model Registration:** Registers the trained model in MLflow.
 
-**1. What is predicted, for whom, and how the prediction is used.** The service predicts the probability that one
-ad impression on a website (the `site` slice of Avazu) is clicked. The ad server asks for it every time an ad slot
-is about to be shown, and uses the number itself to rank and price the ads, for example by multiplying it by the
-bid. A prediction of 3% therefore has to mean about 3 clicks per 100 impressions: a probability that is too high or
-too low changes who wins the slot and what they pay. The baseline is a backoff CTR: the smoothed CTR of the
-publisher (`site_id`) if the stats hold at least `k` impressions for it, else the smoothed CTR of the
-`device_model` if it has at least `k`, else the global CTR. `k` and the smoothing pseudo-count `alpha` are chosen
-from the grids in `params.yaml` on day 3 only, and the result is reported on day 4.
+DVC manages the pipeline dependencies and execution through `dvc.yaml`, while `params.yaml` contains configurable parameters.
 
-**2. Why NCE, and not AUC or accuracy.** The ad server uses the probability value, not only the order of the
-impressions. AUC depends only on the ranking, so multiplying every prediction by 10 leaves it unchanged while
-destroying the pricing. Accuracy needs a threshold, and since about four in five impressions are not clicked, a
-model that always says "no click" scores high without knowing anything. NCE is the log loss of the predictions
-divided by the log loss of always predicting the evaluation day's average CTR. Log loss is a proper scoring rule, so
-it is minimised by calibrated probabilities and penalises over- and under-confidence. Dividing by the constant
-prediction makes the value easy to read (1 means no better than the average CTR, lower is better). The number in
-`metrics/p1.json` is computed with `ta_kit.nce` on every row of day 4.
+## Model and Evaluation
 
-**3. What the stats table holds, and why it cannot leak.** `stats/day=D/part.parquet` has one row per
-`(key_type, key)` with the columns `day`, `key_type`, `key`, `imps` and `clicks`. The key types are `global` (key
-`all`), `publisher` (the `site_id` value), `device_model` and `hour_of_day` (`"0"` to `"23"`; the baseline does not
-read it). The file for day D is the table used for scoring day D, and its counts come only from days strictly before
-D: day 2 from day 1, day 3 from days 1 and 2, day 4 from days 1 to 3. `compute_stats` filters the clean data with
-`day < D` before it groups anything, so the clicks of day D never enter its own table. Smoothing is applied when
-the features are built, from these counts and the global CTR of the same table, so it uses no extra data. The
-tests check the cumulative counts, and that a publisher first seen on day D is missing from the table of day D and
-present on D+1. Tuning reads only day 3 with the table of day 3, and day 4 is only scored, never tuned on. The same
-`build_features` runs for training, evaluation and (in Phase 2) serving, and the table is built from yesterday's
-logs, which the service also has, so the offline NCE is what the service can reach. No feature uses events from the
-same day.
+### Baseline Model
 
----
+The project implements a backoff CTR baseline using historical click-through rates.
 
-The rest of this file describes the starter repository. Keep it: the Phase 2 pull updates it.
+Predictions are generated using the following hierarchy:
 
-## Setup
+1. Publisher-level CTR (`site_id`), when sufficient historical observations are available.
+2. Device-model-level CTR, when publisher-level statistics are insufficient.
+3. Global CTR as the fallback.
 
-1. Create an empty private repository, then clone the starter and point it at yours. The starter stays as the
-   `upstream` remote, since the Phase 2 parts are added to it when Phase 2 opens:
-   ```bash
-   git clone <starter repository URL> mini-ctr && cd mini-ctr
-   git remote rename origin upstream
-   git remote add origin <your private repository URL>
-   git push -u origin master
-   ```
-   When Phase 2 opens, `git pull --no-rebase upstream master` merges its parts into your history. Phase 2 adds files
-   and changes the Makefile, the compose file, the requirements and this README, so the pull can conflict where you
-   changed those too. Keep your parts and take the new ones.
-2. In `params.yaml`, set `student_id` to yours, in quotes. Keep the other values, including `slice: site`,
-   except that you may add key types to `stats.key_types`.
-   Registration, the last step of `make train`, refuses the placeholder `student_id`.
-3. Run `make test`. The first run builds the image `mini-ctr-pipeline:local`, which takes a few minutes. Later runs
-   reuse it; it is rebuilt only when `requirements.txt`, `docker/pipeline.Dockerfile` or `BASE_IMAGE` changes. On the
-   untouched starter, every test that reaches a `TODO(student)` fails with its `NotImplementedError`, and the others
-   pass. If the build fails on a blocked network, set up the mirrors below first. On Linux, add yourself to the
-   `docker` group rather than running `sudo make`, which writes files owned by root.
+The minimum observation threshold and smoothing parameters are configurable through `params.yaml`.
 
-If Docker Hub, Debian or PyPI is blocked or slow on your network, configure a registry mirror for Docker
-(`registry-mirrors` in `/etc/docker/daemon.json` on Linux, Settings > Docker Engine in Docker Desktop), and export
-the mirrors in your shell profile, so that every build uses them, including the automatic rebuild after
-`requirements.txt` changes:
+### Evaluation Metric: NCE
 
-```bash
-export APT_MIRROR=https://repo.hmirror.ir/debian PIP_INDEX_URL=https://repo.hmirror.ir/python/simple/
-export BASE_IMAGE=docker.arvancloud.ir/python:3.11.18-slim
-```
+The primary evaluation metric is Normalized Cross-Entropy (NCE).
 
-These worked from Iran in November 2026; any Debian and PyPI mirror, and any registry with the same Python image,
-does.
+NCE compares the model's log loss against a reference predictor that always predicts the average CTR of the evaluation dataset.
 
-`APT_MIRROR` replaces Debian's sources with the mirror's main and updates suites, and needs a Debian base image.
-Set `BASE_IMAGE` only to pull the same Python image from another registry: the service in Phase 2 runs Python
-3.11 and must load your models. Changing a mirror does not rebuild an image that is up to date.
+- NCE = 1: Equivalent to the reference predictor.
+- NCE < 1: Better than the reference predictor.
+- NCE > 1: Worse than the reference predictor.
 
-## What you write
+Unlike AUC, NCE evaluates the quality of predicted probabilities, making it particularly relevant for CTR applications where probability calibration matters.
 
-Every part you write raises `NotImplementedError("TODO(student): ...")` until you do, so `make test` and
-`make train` name the file and function of the first missing part they reach. Most tests build the synthetic data
-through ingest and stats first, so write the parts in the order of the table.
+## Data Leakage Prevention
 
-| Where | What | Graded in |
-|---|---|---|
-| `src/ingest/schema.py` `check_day` | `hour` is a valid YYMMDDHH on the file's day | Ingestion and validation |
-| `src/ingest/run.py` `add_time_columns` | `day` and `hour_of_day` from `hour` | Ingestion and validation |
-| `src/stats/build.py` `compute_stats` | the CTR-stats table for one day, from earlier days | Stats table |
-| `src/features/build.py` `build_features` | the feature module | Registered baseline, Reproducibility |
-| `src/train/baseline.py` `BaselineModel.predict`, `tune` | the baseline | Registered baseline, Reproducibility |
-| `src/train/register.py` `read_git_commit`, `read_data_hash` | the lineage of every run | Registered baseline |
-| `README.md` | the Design section above | Design section |
+The pipeline follows a chronological evaluation strategy.
 
-Column presence and types, `click` in {0, 1} and non-null fields are already checked by `src/ingest/schema.py`.
-The feature tests use `{"publisher_col": ..., "alpha": ...}` as feature parameters, so they run before `tune` is
-written.
+For each day, historical statistics are computed exclusively from observations belonging to earlier days.
 
-You may change any given file outside `ta_kit` as long as the commands above and the handout's contracts still
-hold. To add a package, add it to `requirements.in`, run `make lock` and commit both files; the next target
-rebuilds the image.
+For example, statistics used to score day 4 are generated using data from days 1–3.
 
-## How the pieces fit
+Hyperparameter tuning is performed on day 3, while day 4 is reserved for evaluation.
 
-```
-RAW_DIR ──(mounted at data/raw)──> ingest ──> data/clean/day=*/ ──> stats ──> stats/day=*/
-                                                    └──────────────┬─────────────┘
-                                                                baseline ──> models/baseline/, metrics/p1.json
-                                       make train, after dvc repro: register.py ──> MLflow: ctr-<student_id>@champion
-```
+This separation prevents future information from leaking into training features or evaluation predictions.
 
-- The DVC stages are in `dvc.yaml`; the parameters they read are in `params.yaml`, so changing a parameter reruns
-  only the stages that use it.
-- Registration is not a DVC stage: `make train` runs `src/train/register.py` after `dvc repro` every time, so each
-  run adds new model versions; the service follows the `champion` alias.
-- A model directory under `models/` is an MLflow pyfunc model plus `feature_params.json` (the parameters
-  `build_features` needs) and `train_info.json` (the parameters and metrics `register.py` logs). Use
-  `src/train/model.py` to save one.
-- `ta_kit` is the TAs' code: `nce`, the drop reader and downloader, and the synthetic data. Do not change it;
-  grading uses ours.
-- MLflow keeps its database in `mlflow.db` and its artifacts in `mlartifacts/`, served through the MLflow server,
-  so other containers can load models from `models:/ctr-<student_id>@champion`.
-- Commit `dvc.lock` and `metrics/p1.json` after `make train` on your real drops, not on `synth-raw`.
+## Experiment Tracking and Model Registry
 
-## Before you tag
+MLflow is used to track experiments and manage registered models.
 
-Check that a clean machine can rebuild everything from what you pushed:
+The tracking interface is available at:
 
-```bash
-git push origin master
-make down                     # the check starts its own MLflow on the same port
-git clone <your repository> ../mini-ctr-check && cd ../mini-ctr-check
-RAW_DIR=../mini-ctr/drops make train    # your drops, from the original clone
-```
+`http://localhost:5000`
 
-A fresh clone has no DVC cache, no `mlflow.db` and no outputs, which is the state the grading machine starts from.
-Its `metrics/p1.json` should match the one you committed to about 1e-4. Then run `make down` there and delete the
-folder. After `git tag p1 && git push origin p1`, repeat the check with `git checkout p1` after the `cd`: grading
-checks out only the tag.
+Registered models are stored with their associated feature parameters, training information, and evaluation metrics.
+
+## Configuration
+
+Project configuration is managed through:
+
+- `params.yaml` – Dataset selection, model parameters, and pipeline configuration.
+- `dvc.yaml` – Pipeline stages and dependencies.
+- `docker-compose.yml` – Container orchestration.
+- `requirements.in` and `requirements.txt` – Python dependencies.
+
+## Testing
+
+The test suite validates data ingestion, schema constraints, historical statistics, feature generation, and model-related functionality.
+
+Synthetic data can be used to test the pipeline without downloading the full dataset.
