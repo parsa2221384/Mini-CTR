@@ -1,4 +1,3 @@
-# Mini-CTR
 
 - Name: Parsa Pournemat
 - Student ID: 402111067 (also in `params.yaml`)
